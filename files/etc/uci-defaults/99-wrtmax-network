@@ -1,0 +1,44 @@
+#!/bin/sh
+# Runs once; skipped after a sysupgrade that keeps settings.
+[ -f /etc/wrtmax/network.done ] && exit 0
+
+uci -q delete network.wan
+uci -q delete network.wan6
+
+# DW02-412H (swconfig): switch port 0 = CPU (eth0), 1 = WAN, 2-5 = LAN.
+# VLAN mode is turned off: all ports form one LAN and 802.1q tagged frames
+# pass through, which the Quick Setup "Add VLAN" feature needs.
+while uci -q delete network.@switch_vlan[0]; do :; done
+uci -q set network.@switch[0].enable_vlan='0'
+
+# Point br-lan at eth0 only
+i=0
+while uci -q get network.@device[$i] >/dev/null; do
+	if [ "$(uci -q get network.@device[$i].name)" = "br-lan" ]; then
+		uci -q delete network.@device[$i].ports
+		uci add_list network.@device[$i].ports='eth0'
+	fi
+	i=$((i + 1))
+done
+
+uci set network.lan.device='br-lan'
+uci set network.lan.proto='static'
+uci -q delete network.lan.ipaddr
+uci set network.lan.ipaddr='192.168.1.20'
+uci set network.lan.netmask='255.255.255.0'
+uci -q delete network.lan.ip6assign
+uci -q delete network.globals.ula_prefix
+uci commit network
+
+uci set dhcp.lan.ignore='1'
+uci set dhcp.lan.dhcpv4='disabled'
+uci set dhcp.lan.dhcpv6='disabled'
+uci set dhcp.lan.ra='disabled'
+uci -q delete dhcp.lan.ndp
+uci -q delete dhcp.wan
+uci set dhcp.@dnsmasq[0].port='0'
+uci commit dhcp
+/etc/init.d/odhcpd disable 2>/dev/null
+
+mkdir -p /etc/wrtmax && touch /etc/wrtmax/network.done
+exit 0

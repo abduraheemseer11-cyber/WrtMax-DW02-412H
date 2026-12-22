@@ -1,0 +1,106 @@
+name: Build WrtMax (DW02-412H)
+
+on:
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: "NAND variant"
+        type: choice
+        default: both
+        options: [both, 64m, 128m]
+
+env:
+  REPO_URL: https://github.com/immortalwrt/immortalwrt
+  REPO_BRANCH: openwrt-24.10
+
+jobs:
+  matrix:
+    runs-on: ubuntu-22.04
+    outputs:
+      variants: ${{ steps.set.outputs.variants }}
+    steps:
+      - id: set
+        run: |
+          case "${{ inputs.variant }}" in
+            64m)  echo 'variants=["64m"]' >> "$GITHUB_OUTPUT" ;;
+            128m) echo 'variants=["128m"]' >> "$GITHUB_OUTPUT" ;;
+            *)    echo 'variants=["64m","128m"]' >> "$GITHUB_OUTPUT" ;;
+          esac
+
+  build:
+    needs: matrix
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ${{ fromJSON(needs.matrix.outputs.variants) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ack antlr3 asciidoc autoconf automake autopoint bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler flex gawk gettext git \
+            libelf-dev libncurses5-dev libncursesw5-dev libssl-dev libtool lrzsz genisoimage \
+            msmtp nano ninja-build p7zip-full patch pkgconf python3 python3-pil python3-setuptools \
+            qemu-utils rsync scons squashfs-tools subversion swig texinfo uglifyjs unzip vim \
+            wget xmlto xxd zlib1g-dev zstd file librsvg2-bin
+
+      - name: Clone ImmortalWrt
+        run: git clone --depth 1 -b "$REPO_BRANCH" "$REPO_URL" openwrt
+
+      - name: Update feeds
+        working-directory: openwrt
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Add WrtMax package, overlay and branding
+        run: |
+          cp -r package/luci-app-quicksetup openwrt/package/
+          chmod 755 openwrt/package/luci-app-quicksetup/root/usr/libexec/rpcd/*
+          cp -r files openwrt/files
+          chmod 755 openwrt/files/etc/init.d/* openwrt/files/usr/libexec/wrtmax/* openwrt/files/etc/uci-defaults/*
+          python3 scripts/brand.py branding openwrt
+
+      - name: Configure
+        working-directory: openwrt
+        run: |
+          cat ../configs/common.config ../configs/${{ matrix.variant }}.config > .config
+          make defconfig
+          dev="CONFIG_TARGET_ath79_nand_DEVICE_dongwon_dw02-412h-${{ matrix.variant }}=y"
+          grep -qx "$dev" .config || { echo "::error::Device not selected: $dev"; exit 1; }
+          for p in luci-theme-argon luci-app-quicksetup; do
+            grep -qx "CONFIG_PACKAGE_$p=y" .config || { echo "::error::Missing package $p"; exit 1; }
+          done
+          if grep -E '^CONFIG_(PACKAGE_(luci-i18n-.*-zh|default-settings-chn)|LUCI_LANG_zh).*=y' .config; then
+            echo "::error::Chinese packages are still selected"; exit 1
+          fi
+
+      - name: Download sources
+        working-directory: openwrt
+        run: make download -j8
+
+      - name: Build
+        working-directory: openwrt
+        run: make -j"$(nproc)" || make -j1 V=s
+
+      - name: Collect images
+        run: |
+          mkdir -p out
+          find openwrt/bin/targets/ath79/nand -maxdepth 1 -type f \
+            \( -name '*dw02-412h*' -o -name '*.manifest' -o -name sha256sums \) -exec cp {} out/ \;
+          ls out/*factory.img out/*sysupgrade.bin
+          if grep -i 'zh-cn' out/*.manifest; then echo "::error::zh-cn found in image"; exit 1; fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WrtMax-DW02-412H-${{ matrix.variant }}
+          path: out/
+          if-no-files-found: error

@@ -1,0 +1,18 @@
+#!/bin/sh
+# Language files are cleaned on every first boot
+rm -f /usr/lib/lua/luci/i18n/*.zh-cn.* /usr/lib/lua/luci/i18n/*.zh-tw.*
+while uci -q delete luci.languages.zh_cn; do :; done
+uci -q delete luci.languages.zh_tw
+uci set luci.main.lang='en'
+uci set luci.main.mediaurlbase='/luci-static/argon'
+uci commit luci
+
+if [ -f /etc/openwrt_release ]; then
+	sed -i "s/^DISTRIB_DESCRIPTION=.*/DISTRIB_DESCRIPTION='WrtMax Firmware Solutions'/" /etc/openwrt_release
+fi
+
+[ -f /etc/wrtmax/branding.done ] && exit 0
+uci set system.@system[0].hostname='WrtMax'
+uci commit system
+mkdir -p /etc/wrtmax && touch /etc/wrtmax/branding.done
+exit 0

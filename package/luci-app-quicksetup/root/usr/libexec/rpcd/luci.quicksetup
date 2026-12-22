@@ -1,0 +1,118 @@
+#!/bin/sh
+. /usr/share/libubox/jshn.sh
+
+STATE=/tmp/quicksetup
+ROLLBACK_SECS=60
+
+reply() { # ok message
+	json_init
+	json_add_boolean ok "$1"
+	json_add_string message "$2"
+	json_dump
+}
+
+# Delete earlier sections for this VLAN so repeating does not duplicate them
+cleanup_vid() {
+	i=0
+	while uci -q get network.@device[$i] >/dev/null; do
+		case "$(uci -q get network.@device[$i].name)" in
+			"br-lan.$1"|"Pro$1") uci delete network.@device[$i] ;;
+			*) i=$((i + 1)) ;;
+		esac
+	done
+	uci -q delete network."VLAN$1"
+}
+
+apply_vlan() {
+	VID="$1"
+	cleanup_vid "$VID"
+
+	uci add network device >/dev/null
+	uci set network.@device[-1].type='8021q'
+	uci set network.@device[-1].ifname='br-lan'
+	uci set network.@device[-1].vid="$VID"
+	uci set network.@device[-1].name="br-lan.$VID"
+
+	uci add network device >/dev/null
+	uci set network.@device[-1].type='bridge'
+	uci set network.@device[-1].name="Pro$VID"
+	uci add_list network.@device[-1].ports="br-lan.$VID"
+	uci set network.@device[-1].ipv6='0'
+
+	uci set network."VLAN$VID"=interface
+	uci set network."VLAN$VID".proto='none'
+	uci set network."VLAN$VID".device="Pro$VID"
+
+	for sec in $(uci show wireless | grep "=wifi-iface" | cut -d'.' -f2 | cut -d'=' -f1); do
+		uci set wireless.$sec.network="VLAN$VID"
+	done
+
+	uci commit network
+	uci commit wireless
+}
+
+reload_all() {
+	/etc/init.d/network reload
+	wifi reload
+}
+
+case "$1" in
+list)
+	echo '{"add_vlan":{"vid":"String","mode":"String"},"confirm":{}}'
+	;;
+call)
+	case "$2" in
+	add_vlan)
+		read -r input
+		json_load "$input" 2>/dev/null
+		json_get_var vid vid
+		json_get_var mode mode
+
+		case "$vid" in
+			''|*[!0-9]*|0*|?????*) reply 0 "VLAN ID must be a number from 1 to 4094"; exit 0 ;;
+		esac
+		[ "$vid" -le 4094 ] || { reply 0 "VLAN ID must be a number from 1 to 4094"; exit 0; }
+		case "$mode" in
+			save|apply|checked) ;;
+			*) reply 0 "Invalid mode"; exit 0 ;;
+		esac
+
+		mkdir -p "$STATE"
+		if [ "$mode" = checked ]; then
+			cp /etc/config/network /etc/config/wireless "$STATE"/
+		fi
+		rm -f "$STATE/pending"
+		apply_vlan "$vid"
+
+		case "$mode" in
+		save)
+			reply 1 "VLAN $vid saved. It takes effect after a reboot or network reload."
+			;;
+		apply)
+			( sleep 2; reload_all ) </dev/null >/dev/null 2>&1 &
+			reply 1 "VLAN $vid is being applied"
+			;;
+		checked)
+			token="$$"
+			echo "$token" > "$STATE/pending"
+			(
+				sleep 2; reload_all
+				sleep $ROLLBACK_SECS
+				if [ "$(cat $STATE/pending 2>/dev/null)" = "$token" ]; then
+					cp $STATE/network $STATE/wireless /etc/config/
+					rm -f $STATE/pending
+					reload_all
+					logger -t quicksetup "VLAN change not confirmed, rolled back"
+				fi
+			) </dev/null >/dev/null 2>&1 &
+			reply 1 "VLAN $vid is being applied"
+			;;
+		esac
+		;;
+	confirm)
+		rm -f "$STATE/pending"
+		reply 1 "confirmed"
+		;;
+	esac
+	;;
+esac

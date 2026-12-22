@@ -1,0 +1,13 @@
+{
+	"luci-app-quicksetup": {
+		"description": "WrtMax Quick Setup",
+		"read": {
+			"ubus": { "iwinfo": [ "info", "freqlist", "txpowerlist" ] },
+			"uci": [ "network", "wireless" ]
+		},
+		"write": {
+			"ubus": { "luci.quicksetup": [ "add_vlan", "confirm" ] },
+			"uci": [ "network", "wireless" ]
+		}
+	}
+}

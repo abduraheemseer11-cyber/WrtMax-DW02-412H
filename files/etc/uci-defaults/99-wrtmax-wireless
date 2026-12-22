@@ -1,0 +1,5 @@
+#!/bin/sh
+# Radios may not be detected yet when uci-defaults runs (ath10k loads its
+# firmware late), so the settings are applied by a boot service.
+[ -f /etc/wrtmax/wireless.done ] || /etc/init.d/wrtmax-wifi enable
+exit 0

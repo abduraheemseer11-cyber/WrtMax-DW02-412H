@@ -1,0 +1,51 @@
+#!/bin/sh
+[ -f /etc/wrtmax/firewall.done ] && exit 0
+
+# Remove wan zone, forwardings and all default wan rules
+while uci -q delete firewall.@forwarding[0]; do :; done
+while uci -q delete firewall.@rule[0]; do :; done
+while uci -q delete firewall.@redirect[0]; do :; done
+i=0
+while uci -q get firewall.@zone[$i] >/dev/null; do
+	if [ "$(uci -q get firewall.@zone[$i].name)" = "wan" ]; then
+		uci delete firewall.@zone[$i]
+	else
+		i=$((i + 1))
+	fi
+done
+
+uci set firewall.@defaults[0].input='REJECT'
+uci set firewall.@zone[0].input='REJECT'
+uci set firewall.@zone[0].output='ACCEPT'
+uci set firewall.@zone[0].forward='ACCEPT'
+
+add_rule() {
+	uci set firewall."$1"=rule
+	uci set firewall."$1".name="$2"
+	uci set firewall."$1".src='lan'
+	uci set firewall."$1".proto="$3"
+	uci set firewall."$1".target='ACCEPT'
+}
+add_rule wm_http  'Allow-HTTP'  tcp
+uci set firewall.wm_http.dest_port='80'
+# Nothing listens on 443 until HTTPS is enabled in uHTTPd
+add_rule wm_https 'Allow-HTTPS' tcp
+uci set firewall.wm_https.dest_port='443'
+add_rule wm_ping  'Allow-Ping'  icmp
+uci commit firewall
+
+# uhttpd: HTTP only
+uci -q delete uhttpd.main.listen_http
+uci add_list uhttpd.main.listen_http='0.0.0.0:80'
+uci add_list uhttpd.main.listen_http='[::]:80'
+uci -q delete uhttpd.main.listen_https
+uci set uhttpd.main.redirect_https='0'
+uci commit uhttpd
+
+# SSH off by default (see README to re-enable)
+uci -q set dropbear.@dropbear[0].enable='0'
+uci -q commit dropbear
+/etc/init.d/dropbear disable 2>/dev/null
+
+mkdir -p /etc/wrtmax && touch /etc/wrtmax/firewall.done
+exit 0
