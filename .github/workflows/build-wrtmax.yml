@@ -69,18 +69,52 @@ jobs:
           chmod 755 openwrt/files/etc/init.d/* openwrt/files/usr/libexec/wrtmax/* openwrt/files/etc/uci-defaults/*
           python3 scripts/brand.py branding openwrt
 
+      # Safety net: force mbedTLS in custom package to avoid file clash.
+      # Ideally, fix DEPENDS in package/luci-app-quicksetup/Makefile directly.
+      - name: Patch custom package SSL dependency
+        run: |
+          MAKEFILE=openwrt/package/luci-app-quicksetup/Makefile
+          if [ -f "$MAKEFILE" ]; then
+            echo "=== DEPENDS before patch ==="
+            grep -n 'DEPENDS' "$MAKEFILE" || true
+            sed -i 's/\blibustream-openssl\b/libustream-mbedtls/g' "$MAKEFILE"
+            sed -i 's/\bluci-ssl-openssl\b/luci-ssl/g' "$MAKEFILE"
+            sed -i 's/\bpx5g-openssl\b/px5g-mbedtls/g' "$MAKEFILE"
+            sed -i 's/\bwpad-openssl\b/wpad-mbedtls/g' "$MAKEFILE"
+            echo "=== DEPENDS after patch ==="
+            grep -n 'DEPENDS' "$MAKEFILE" || true
+          fi
+
       - name: Configure
         working-directory: openwrt
         run: |
           cat ../configs/common.config ../configs/${{ matrix.variant }}.config > .config
           make defconfig
+
+          # Device check
           dev="CONFIG_TARGET_ath79_nand_DEVICE_dongwon_dw02-412h-${{ matrix.variant }}=y"
           grep -qx "$dev" .config || { echo "::error::Device not selected: $dev"; exit 1; }
+
+          # Required packages
           for p in luci-theme-argon luci-app-quicksetup; do
             grep -qx "CONFIG_PACKAGE_$p=y" .config || { echo "::error::Missing package $p"; exit 1; }
           done
+
+          # No Chinese packages
           if grep -E '^CONFIG_(PACKAGE_(luci-i18n-.*-zh|default-settings-chn)|LUCI_LANG_zh).*=y' .config; then
             echo "::error::Chinese packages are still selected"; exit 1
+          fi
+
+          # SSL validation: exactly ONE libustream implementation
+          mb=$(grep -c '^CONFIG_PACKAGE_libustream-mbedtls=y' .config || true)
+          os=$(grep -c '^CONFIG_PACKAGE_libustream-openssl=y' .config || true)
+          ws=$(grep -c '^CONFIG_PACKAGE_libustream-wolfssl=y' .config || true)
+          total=$((mb + os + ws))
+          echo "libustream variants: mbedtls=$mb openssl=$os wolfssl=$ws"
+          if [ "$total" -ne 1 ]; then
+            echo "::error::Expected exactly one libustream variant, found $total"
+            grep -E '^CONFIG_PACKAGE_(libustream|px5g|luci-ssl)-' .config || true
+            exit 1
           fi
 
       - name: Download sources
